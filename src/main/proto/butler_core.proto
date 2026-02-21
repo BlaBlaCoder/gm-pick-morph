@@ -1,0 +1,51 @@
+syntax = "proto3";
+
+package butlercore;
+
+option java_multiple_files = true;
+option java_package = "com.temporallearn.spring_temporal.grpc.butlercore";
+option java_outer_classname = "ButlerCoreProto";
+
+// Butler Core Pick Instruction Service
+service ButlerCoreService {
+  // Update pick instruction with transaction details
+  rpc UpdatePickInstruction(UpdatePickInstructionRequest) returns (UpdatePickInstructionResponse);
+  
+  // Get pick instruction status
+  rpc GetPickInstructionStatus(GetPickInstructionStatusRequest) returns (GetPickInstructionStatusResponse);
+}
+
+// Request to update pick instruction
+message UpdatePickInstructionRequest {
+  string pick_id = 1;
+  string transaction_id = 2;
+  string status = 3;
+  int32 processed_qty = 4;
+  string item = 5;
+  string uom = 6;
+}
+
+// Response from update pick instruction
+message UpdatePickInstructionResponse {
+  bool success = 1;
+  bool is_complete = 2;
+  string message = 3;
+  int32 total_qty = 4;
+  int32 processed_qty = 5;
+  int32 remaining_qty = 6;
+}
+
+// Request to get pick instruction status
+message GetPickInstructionStatusRequest {
+  string pick_id = 1;
+}
+
+// Response with pick instruction status
+message GetPickInstructionStatusResponse {
+  string pick_id = 1;
+  string status = 2;
+  bool is_complete = 3;
+  int32 total_qty = 4;
+  int32 processed_qty = 5;
+  int32 remaining_qty = 6;
+}
