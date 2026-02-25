@@ -11,10 +11,9 @@ A Spring Boot + Temporal + Kafka example application for managing pick workflows
 
 ## Running with Docker
 From the project root:
+docker-compose down && ./mvnw clean package -DskipTests && docker-compose up --build -d       
 
-```bash
-docker compose up --build
-```
+
 
 Services:
 - App: http://localhost:9191
