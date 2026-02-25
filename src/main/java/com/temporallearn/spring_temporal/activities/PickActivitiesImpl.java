@@ -8,7 +8,7 @@ import com.temporallearn.spring_temporal.dto.OrderLine;
 import com.temporallearn.spring_temporal.dto.PickInstruction;
 import com.temporallearn.spring_temporal.dto.TransactionUpdate;
 import com.temporallearn.spring_temporal.grpc.ButlerCoreGrpcClient;
-import com.temporallearn.spring_temporal.grpc.butlercore.UpdatePickInstructionResponse;
+import com.greyorange.butler.core.grpc.UpdatePickInstructionResponse;
 
 import lombok.extern.slf4j.Slf4j;
 

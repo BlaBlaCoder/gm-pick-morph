@@ -1,10 +1,10 @@
 package com.temporallearn.spring_temporal.grpc;
 
-import com.temporallearn.spring_temporal.grpc.butlercore.ButlerCoreServiceGrpc;
-import com.temporallearn.spring_temporal.grpc.butlercore.UpdatePickInstructionRequest;
-import com.temporallearn.spring_temporal.grpc.butlercore.UpdatePickInstructionResponse;
-import com.temporallearn.spring_temporal.grpc.butlercore.GetPickInstructionStatusRequest;
-import com.temporallearn.spring_temporal.grpc.butlercore.GetPickInstructionStatusResponse;
+import com.greyorange.butler.core.grpc.ButlerCoreServiceGrpc;
+import com.greyorange.butler.core.grpc.UpdatePickInstructionRequest;
+import com.greyorange.butler.core.grpc.UpdatePickInstructionResponse;
+import com.greyorange.butler.core.grpc.GetPickInstructionStatusRequest;
+import com.greyorange.butler.core.grpc.GetPickInstructionStatusResponse;
 
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
