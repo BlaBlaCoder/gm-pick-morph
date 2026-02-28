@@ -1,4 +1,5 @@
 package com.temporallearn.spring_temporal.activities;
+
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Component;
@@ -7,8 +8,10 @@ import com.temporallearn.spring_temporal.dto.Order;
 import com.temporallearn.spring_temporal.dto.OrderLine;
 import com.temporallearn.spring_temporal.dto.PickInstruction;
 import com.temporallearn.spring_temporal.dto.TransactionUpdate;
+import com.temporallearn.spring_temporal.dto.UpdatePickInstructionDto;
 import com.temporallearn.spring_temporal.grpc.ButlerCoreGrpcClient;
 import com.greyorange.butler.core.grpc.UpdatePickInstructionResponse;
+import com.greyorange.butler.core.grpc.GetPickInstructionStatusResponse;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -39,7 +42,7 @@ public class PickActivitiesImpl implements PickActivities {
         line.setScannableBarcodes(pi.getScannableBarcodes());
         line.setPickLocation(pi.getPickLocation());
         line.setDropLocation(pi.getDropLocation());
-        
+
         order.setOrderLines(java.util.List.of(line));
 
         // Publish to Kafka
@@ -48,40 +51,53 @@ public class PickActivitiesImpl implements PickActivities {
     }
 
     @Override
-    public boolean updatePickInstruction(String pickId, String transactionId) {
-        log.info("Updating pick instruction via Butler Core gRPC - pickId: {}, transactionId: {}", pickId, transactionId);
-        
+    public String updatePickInstruction(UpdatePickInstructionDto dto) {
+        log.info("Updating pick instruction via Butler Core gRPC - orderId: {}, transactionId: {}",
+                dto.getOrderId(), dto.getTransactionId());
+
         try {
             // Call Butler Core gRPC service to update pick instruction
-            UpdatePickInstructionResponse response = butlerCoreGrpcClient.updatePickInstruction(
-                    pickId,
-                    transactionId,
-                    "IN_PROGRESS",  // Default status for item picked event
-                    1,              // Default processed qty
-                    null,           // Item - can be enhanced to pass from TransactionUpdate
-                    null            // UOM - can be enhanced to pass from TransactionUpdate
-            );
+            UpdatePickInstructionResponse response = butlerCoreGrpcClient.updatePickInstruction(dto);
 
-            if (!response.getSuccess()) {
-                log.error("Butler Core failed to update pick instruction - pickId: {}, message: {}", 
-                        pickId, response.getMessage());
+            log.info("Pick instruction update response - status: {}, message: {}",
+                    response.getStatus(), response.getMessage());
+
+            // Check for failure status
+            if ("FAILURE".equalsIgnoreCase(response.getStatus()) || "ERROR".equalsIgnoreCase(response.getStatus())) {
+                log.error("Butler Core failed to update pick instruction - orderId: {}, message: {}",
+                        dto.getOrderId(), response.getMessage());
                 throw new RuntimeException("Butler Core update failed: " + response.getMessage());
             }
 
-            log.info("Pick instruction updated successfully - pickId: {}, isComplete: {}, totalQty: {}, processedQty: {}, remainingQty: {}", 
-                    pickId, 
-                    response.getIsComplete(),
-                    response.getTotalQty(),
-                    response.getProcessedQty(),
-                    response.getRemainingQty());
-
-            // Return true if pick instruction is now complete (all items picked)
-            return response.getIsComplete();
+            return response.getStatus();
 
         } catch (Exception e) {
-            log.error("Failed to call Butler Core gRPC for pick instruction update - pickId: {}, transactionId: {}", 
-                    pickId, transactionId, e);
+            log.error("Failed to call Butler Core gRPC for pick instruction update - orderId: {}, transactionId: {}",
+                    dto.getOrderId(), dto.getTransactionId(), e);
             throw new RuntimeException("Butler Core gRPC call failed: " + e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public boolean isPickInstructionComplete(String pickId) {
+        log.info("Checking pick instruction completion status - pickId: {}", pickId);
+
+        try {
+            GetPickInstructionStatusResponse statusResponse = butlerCoreGrpcClient.getPickInstructionStatus(pickId);
+
+            log.info("Pick instruction status - pickId: {}, status: {}, isComplete: {}, totalQty: {}, processedQty: {}, remainingQty: {}",
+                    pickId,
+                    statusResponse.getStatus(),
+                    statusResponse.getIsComplete(),
+                    statusResponse.getTotalQty(),
+                    statusResponse.getProcessedQty(),
+                    statusResponse.getRemainingQty());
+
+            return statusResponse.getIsComplete();
+
+        } catch (Exception e) {
+            log.error("Failed to check pick instruction status - pickId: {}", pickId, e);
+            throw new RuntimeException("Failed to get pick instruction status: " + e.getMessage(), e);
         }
     }
 
@@ -94,15 +110,15 @@ public class PickActivitiesImpl implements PickActivities {
 
     @Override
     public void markPickInstructionFailed(String pickId, String transactionId, String failureReason) {
-        log.error("Pick Instruction FAILED - pickId: {}, transactionId: {}, reason: {}", 
+        log.error("Pick Instruction FAILED - pickId: {}, transactionId: {}, reason: {}",
                 pickId, transactionId, failureReason);
-        
+
         System.out.println("Finalizing Workflow: Pick Instruction " + pickId + " FAILED. Reason: " + failureReason);
-        
+
         // Update database with failed status
         // repository.updateStatus(pickId, "FAILED");
         // repository.setFailureReason(pickId, failureReason);
-        
+
         // Optionally notify upstream system about the failure
         // notificationService.notifyPickInstructionFailed(pickId, transactionId, failureReason);
     }
@@ -110,32 +126,32 @@ public class PickActivitiesImpl implements PickActivities {
     @Override
     public void sendTransactionKafkaEvent(TransactionUpdate transactionUpdate) {
         // Send transaction details to Kafka for downstream consumers
-        log.info("Sending transaction event to Kafka for pickId: {}, transactionId: {}", 
+        log.info("Sending transaction event to Kafka for pickId: {}, transactionId: {}",
                 transactionUpdate.getPickId(), transactionUpdate.getTransactionId());
-        
-        kafkaTemplate.send("transaction-events-topic", 
-                transactionUpdate.getPickId(), 
+
+        kafkaTemplate.send("transaction-events-topic",
+                transactionUpdate.getPickId(),
                 transactionUpdate);
-        
+
         System.out.println("Published Transaction Event to Kafka: " + transactionUpdate.getTransactionId());
     }
 
     @Override
     public boolean processTransactionUpdate(String pickId, TransactionUpdate transactionUpdate) {
         // Process the transaction update - update DB, check completion status
-        log.info("Processing transaction update for pickId: {}, transactionId: {}, type: {}", 
+        log.info("Processing transaction update for pickId: {}, transactionId: {}, type: {}",
                 pickId, transactionUpdate.getTransactionId(), transactionUpdate.getTransactionType());
-        
+
         // Example: Update database with transaction details
         // repository.updateTransaction(pickId, transactionUpdate);
-        
+
         // Check if this is a completion status
         boolean isComplete = "COMPLETED".equals(transactionUpdate.getStatus());
-        
-        System.out.println("Transaction processed for PI: " + pickId + 
-                ", Status: " + transactionUpdate.getStatus() + 
+
+        System.out.println("Transaction processed for PI: " + pickId +
+                ", Status: " + transactionUpdate.getStatus() +
                 ", Complete: " + isComplete);
-        
+
         return isComplete;
     }
 }

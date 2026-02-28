@@ -8,6 +8,7 @@ import java.util.List;
 import com.temporallearn.spring_temporal.activities.PickActivities;
 import com.temporallearn.spring_temporal.dto.PickInstruction;
 import com.temporallearn.spring_temporal.dto.TransactionUpdate;
+import com.temporallearn.spring_temporal.dto.UpdatePickInstructionDto;
 import com.temporallearn.spring_temporal.dto.ValidationResult;
 
 import io.temporal.activity.ActivityOptions;
@@ -48,10 +49,16 @@ public class PickInstructionWorkflowImpl implements PickInstructionWorkflow {
         
         // Pick instruction save with processing status
         // 3. Update using transaction from initial validation
-        boolean isComplete = activities.updatePickInstruction(
-            instruction.getPickId(), 
-            validationResult.getTransactionId()
-        );
+        UpdatePickInstructionDto updateDto = UpdatePickInstructionDto.builder()
+                .orderId(instruction.getPickId())
+                .transactionId(validationResult.getTransactionId())
+                .build();
+
+        String updateStatus = activities.updatePickInstruction(updateDto);
+        System.out.println("Initial pick instruction update status: " + updateStatus);
+
+        // 3a. Check completion status via separate RPC (response no longer contains isComplete)
+        boolean isComplete = activities.isPickInstructionComplete(instruction.getPickId());
 
         if (isComplete) {
             activities.markPickInstructionComplete(instruction.getPickId());
