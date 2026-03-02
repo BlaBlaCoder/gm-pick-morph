@@ -32,6 +32,13 @@ public class KafkaMessageListener {
         pi.setDropLocation("PACKING-STATION-05");
         pi.setUom("BOX");
         pi.setQty(3);
+        // PPS-related fields required by Butler Core
+        pi.setPpsId(1);
+        pi.setBinId("BIN-001");
+        pi.setPpsPoint("PPS-POINT-01");
+        pi.setSeatName("SEAT-01");
+        pi.setSlotref("SLOT-REF-01");
+        pi.setUserLoggedIn("operator1");
 		starter.startWorkflow(pi);
         // Add your business logic here
     }

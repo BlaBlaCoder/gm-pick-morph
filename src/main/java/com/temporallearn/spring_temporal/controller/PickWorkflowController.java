@@ -1,7 +1,9 @@
 package com.temporallearn.spring_temporal.controller;
 
-import org.springframework.beans.factory.annotation.Autowired;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.ResponseEntity;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -21,73 +23,91 @@ import io.temporal.serviceclient.WorkflowServiceStubs;
 @RestController
 @RequestMapping("/Order")
 public class PickWorkflowController {
-	
-	private final PickInstructionWorkflowStarter starter;
-	
-	@Autowired
-	private WorkflowServiceStubs serviceStubs;
-	
-	public PickWorkflowController(PickInstructionWorkflowStarter starter) {
-		this.starter = starter;
-	}
-	
-	@PostMapping("/pick_instruction")
-	public ResponseEntity<String> bookTravel(@RequestBody PickInstruction pickInstruction) {
-		starter.startWorkflow(pickInstruction);
-		return ResponseEntity.ok("Travel booking workflow started for user: " + 
-				pickInstruction.getPickId());
-	}
 
-	/**
-	 * Test endpoint to send validation result signal to a running workflow.
-	 * Example: POST /Order/validate
-	 * Body: {"orderId": "PI-998877", "transactionId": "TXN-123", "success": true}
-	 */
-	@PostMapping("/validate")
-	public ResponseEntity<String> sendValidationResult(@RequestBody ValidationResult result) {
-		WorkflowClient workflowClient = WorkflowClient.newInstance(serviceStubs);
-		
-		String workflowId = "Order_workflow_" + result.getOrderId();
-		
-		PickInstructionWorkflow workflow = workflowClient.newWorkflowStub(
-			PickInstructionWorkflow.class,
-			workflowId
-		);
-		
-		workflow.onValidationResult(result);
-		return ResponseEntity.ok("Validation signal sent to workflow: " + workflowId);
-	}
+    private static final Logger log = LoggerFactory.getLogger(PickWorkflowController.class);
 
-	/**
-	 * Terminate a stuck/running workflow.
-	 * Example: DELETE /Order/terminate/PI-998877
-	 */
-	@DeleteMapping("/terminate/{pickId}")
-	public ResponseEntity<String> terminateWorkflow(@PathVariable String pickId) {
-		WorkflowClient workflowClient = WorkflowClient.newInstance(serviceStubs);
-		String workflowId = "Order_workflow_" + pickId;
-		workflowClient.newUntypedWorkflowStub(workflowId).terminate("Manually terminated");
-		return ResponseEntity.ok("Workflow terminated: " + workflowId);
-	}
+    private static final String TRANSACTION_UPDATES_TOPIC = "transaction-updates-topic";
+    private static final String VALIDATION_RESULTS_TOPIC  = "validation-results-topic";
 
-	/**
-	 * Send transaction update signal to a running workflow.
-	 * Commands: UPDATE, CANCEL, COMPLETE, RETRY
-	 * Status: IN_PROGRESS, COMPLETED, FAILED
-	 */
-	@PostMapping("/transaction-update")
-	public ResponseEntity<String> sendTransactionUpdate(@RequestBody TransactionUpdate update) {
-		WorkflowClient workflowClient = WorkflowClient.newInstance(serviceStubs);
-		
-		String workflowId = "Order_workflow_" + update.getPickId();
-		
-		PickInstructionWorkflow workflow = workflowClient.newWorkflowStub(
-			PickInstructionWorkflow.class,
-			workflowId
-		);
-		
-		workflow.onTransactionUpdate(update);
-		return ResponseEntity.ok("Transaction update sent to workflow: " + workflowId 
-			+ ", command: " + update.getCommand() + ", status: " + update.getStatus());
-	}
+    private final PickInstructionWorkflowStarter starter;
+    private final KafkaTemplate<String, Object> kafkaTemplate;
+
+    private final WorkflowServiceStubs serviceStubs;
+
+    public PickWorkflowController(PickInstructionWorkflowStarter starter,
+                                   KafkaTemplate<String, Object> kafkaTemplate,
+                                   WorkflowServiceStubs serviceStubs) {
+        this.starter       = starter;
+        this.kafkaTemplate = kafkaTemplate;
+        this.serviceStubs  = serviceStubs;
+    }
+
+    @PostMapping("/pick_instruction")
+    public ResponseEntity<String> startPickInstruction(@RequestBody PickInstruction pickInstruction) {
+        starter.startWorkflow(pickInstruction);
+        log.info("Pick instruction workflow started for pickId: {}", pickInstruction.getPickId());
+        return ResponseEntity.ok("Pick instruction workflow started for pickId: "
+                + pickInstruction.getPickId());
+    }
+
+    /**
+     * Publishes a validation result to Kafka.
+     * The ValidationResultListener consumes the message and signals the running workflow.
+     *
+     * Example: POST /Order/validate
+     * Body: {"orderId": "Pick5", "transactionId": "TXN-001", "success": true}
+     */
+    @PostMapping("/validate")
+    public ResponseEntity<String> sendValidationResult(@RequestBody ValidationResult result) {
+        log.info("Publishing validation result to Kafka for orderId: {}, transactionId: {}",
+                result.getOrderId(), result.getTransactionId());
+
+        kafkaTemplate.send(VALIDATION_RESULTS_TOPIC, result.getOrderId(), result);
+
+        log.info("Validation result published to topic '{}' for orderId: {}",
+                VALIDATION_RESULTS_TOPIC, result.getOrderId());
+
+        return ResponseEntity.ok("Validation result published to Kafka for orderId: "
+                + result.getOrderId() + ", transactionId: " + result.getTransactionId());
+    }
+
+    /**
+     * Publishes a transaction update to Kafka.
+     * The TransactionUpdateListener consumes the message and signals the running workflow.
+     *
+     * Commands: UPDATE, CANCEL, COMPLETE, RETRY
+     * Status:   IN_PROGRESS, COMPLETED, FAILED
+     *
+     * Example: POST /Order/transaction-update
+     * Body: {"pickId": "Pick5", "transactionId": "TXN-002", "command": "UPDATE", ...}
+     */
+    @PostMapping("/transaction-update")
+    public ResponseEntity<String> sendTransactionUpdate(@RequestBody TransactionUpdate update) {
+        log.info("Publishing transaction update to Kafka for pickId: {}, transactionId: {}, command: {}",
+                update.getPickId(), update.getTransactionId(), update.getCommand());
+
+        kafkaTemplate.send(TRANSACTION_UPDATES_TOPIC, update.getPickId(), update);
+
+        log.info("Transaction update published to topic '{}' for pickId: {}",
+                TRANSACTION_UPDATES_TOPIC, update.getPickId());
+
+        return ResponseEntity.ok("Transaction update published to Kafka for pickId: "
+                + update.getPickId()
+                + ", transactionId: " + update.getTransactionId()
+                + ", command: " + update.getCommand()
+                + ", status: " + update.getStatus());
+    }
+
+    /**
+     * Terminate a stuck/running workflow.
+     * Example: DELETE /Order/terminate/Pick5
+     */
+    @DeleteMapping("/terminate/{pickId}")
+    public ResponseEntity<String> terminateWorkflow(@PathVariable String pickId) {
+        WorkflowClient workflowClient = WorkflowClient.newInstance(serviceStubs);
+        String workflowId = "Order_workflow_" + pickId;
+        workflowClient.newUntypedWorkflowStub(workflowId).terminate("Manually terminated");
+        log.info("Workflow terminated: {}", workflowId);
+        return ResponseEntity.ok("Workflow terminated: " + workflowId);
+    }
 }

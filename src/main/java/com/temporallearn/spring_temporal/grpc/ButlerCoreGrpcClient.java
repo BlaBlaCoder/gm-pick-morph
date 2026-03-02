@@ -12,6 +12,7 @@ import com.greyorange.butler.core.grpc.PpsBinId;
 import com.greyorange.butler.core.grpc.UpdatePickInstructionRequest;
 import com.greyorange.butler.core.grpc.UpdatePickInstructionResponse;
 import com.temporallearn.spring_temporal.dto.UpdatePickInstructionDto;
+import com.temporallearn.spring_temporal.dto.UpdatePickInstructionResult;
 
 import io.grpc.ManagedChannel;
 import io.grpc.ManagedChannelBuilder;
@@ -22,6 +23,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.net.InetAddress;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -29,11 +31,8 @@ import java.util.stream.Collectors;
 @Slf4j
 public class ButlerCoreGrpcClient {
 
-    @Value("${butler.core.grpc.host:localhost}")
-    private String host;
-
-    @Value("${butler.core.grpc.port:9090}")
-    private int port;
+    @Value("${butler.core.grpc.address:gmc_butler_server:9090}")
+    private String address;
 
     @Value("${butler.core.grpc.timeout-seconds:30}")
     private int timeoutSeconds;
@@ -46,14 +45,30 @@ public class ButlerCoreGrpcClient {
 
     @PostConstruct
     public void init() {
-        log.info("Initializing Butler Core gRPC client - host: {}, port: {}, mockEnabled: {}", host, port, mockEnabled);
+        log.info("Initializing Butler Core gRPC client - address: {}, mockEnabled: {}", address, mockEnabled);
 
         if (!mockEnabled) {
-            channel = ManagedChannelBuilder.forAddress(host, port)
-                    .usePlaintext() // Use TLS in production
-                    .keepAliveTime(30, TimeUnit.SECONDS)
-                    .keepAliveTimeout(10, TimeUnit.SECONDS)
-                    .build();
+            try {
+                String[] parts = address.split(":");
+                String host = parts[0];
+                int port = parts.length > 1 ? Integer.parseInt(parts[1]) : 9090;
+
+                // Resolve hostname to IP to bypass gRPC's strict DNS name validation.
+                // Docker hostnames with underscores (e.g. gmc_butler_server) are invalid
+                // per DNS RFC but Docker's internal DNS resolves them fine via Java's
+                // InetAddress. We pass the resolved IP to gRPC instead.
+                InetAddress resolved = InetAddress.getByName(host);
+                String resolvedIp = resolved.getHostAddress();
+                log.info("Resolved Butler Core host '{}' to IP '{}'", host, resolvedIp);
+
+                channel = ManagedChannelBuilder.forAddress(resolvedIp, port)
+                        .usePlaintext() // Use TLS in production
+                        .keepAliveTime(30, TimeUnit.SECONDS)
+                        .keepAliveTimeout(10, TimeUnit.SECONDS)
+                        .build();
+            } catch (Exception e) {
+                throw new RuntimeException("Failed to initialize Butler Core gRPC channel for address: " + address, e);
+            }
 
             blockingStub = ButlerCoreServiceGrpc.newBlockingStub(channel);
             log.info("Butler Core gRPC client initialized successfully");
@@ -78,24 +93,21 @@ public class ButlerCoreGrpcClient {
 
     /**
      * Update pick instruction with full transaction details in Butler Core.
+     * Returns a classified result with retriable/non-retriable error info
+     * instead of throwing, so the workflow can decide how to handle errors.
      *
      * @param dto the UpdatePickInstructionDto containing all pick update fields
-     * @return UpdatePickInstructionResponse containing status and message
+     * @return UpdatePickInstructionResult with status, error code, and retriable flag
      */
-    public UpdatePickInstructionResponse updatePickInstruction(UpdatePickInstructionDto dto) {
+    public UpdatePickInstructionResult updatePickInstruction(UpdatePickInstructionDto dto) {
         log.info("Calling Butler Core to update pick instruction - orderId: {}, transactionId: {}, ppsId: {}",
                 dto.getOrderId(), dto.getTransactionId(), dto.getPpsId());
 
         // Return mock response if mock mode is enabled
         if (mockEnabled) {
             log.info("MOCK MODE: Returning simulated response for pick instruction update");
-            UpdatePickInstructionResponse mockResponse = UpdatePickInstructionResponse.newBuilder()
-                    .setStatus("SUCCESS")
-                    .setMessage("Mock response - pick instruction updated successfully")
-                    .build();
-            log.info("MOCK response - status: {}, message: {}",
-                    mockResponse.getStatus(), mockResponse.getMessage());
-            return mockResponse;
+            return UpdatePickInstructionResult.ok("SUCCESS",
+                    "Mock response - pick instruction updated successfully");
         }
 
         UpdatePickInstructionRequest request = buildUpdateRequest(dto);
@@ -108,12 +120,44 @@ public class ButlerCoreGrpcClient {
             log.info("Butler Core response - status: {}, message: {}",
                     response.getStatus(), response.getMessage());
 
-            return response;
+            // Check response-level error status
+            String status = response.getStatus();
+            if ("FAILURE".equalsIgnoreCase(status) || "ERROR".equalsIgnoreCase(status)) {
+                // Response-level failures are treated as non-retriable (server processed
+                // the request but rejected it due to business/validation logic)
+                log.warn("Butler Core returned failure response - status: {}, message: {}",
+                        status, response.getMessage());
+                return UpdatePickInstructionResult.permanentError(
+                        "RESPONSE_" + status.toUpperCase(),
+                        response.getMessage());
+            }
+
+            return UpdatePickInstructionResult.ok(status, response.getMessage());
 
         } catch (StatusRuntimeException e) {
-            log.error("gRPC call to Butler Core failed - status: {}, description: {}",
-                    e.getStatus().getCode(), e.getStatus().getDescription(), e);
-            throw new RuntimeException("Failed to update pick instruction in Butler Core: " + e.getMessage(), e);
+            String grpcCode = e.getStatus().getCode().name();
+            String description = e.getStatus().getDescription();
+            log.error("gRPC call to Butler Core failed - code: {}, description: {}",
+                    grpcCode, description, e);
+
+            // Classify gRPC error as retriable or non-retriable
+            if (UpdatePickInstructionResult.isRetriableGrpcCode(grpcCode)) {
+                log.warn("RETRIABLE gRPC error [{}] — workflow should retry. description: {}",
+                        grpcCode, description);
+                return UpdatePickInstructionResult.retriableError(grpcCode,
+                        "gRPC " + grpcCode + ": " + description);
+            } else {
+                log.error("NON-RETRIABLE gRPC error [{}] — workflow should fail permanently. description: {}",
+                        grpcCode, description);
+                return UpdatePickInstructionResult.permanentError(grpcCode,
+                        "gRPC " + grpcCode + ": " + description);
+            }
+        } catch (Exception e) {
+            // Unexpected exceptions are treated as retriable (could be transient infra issues)
+            log.error("Unexpected error calling Butler Core - treating as retriable", e);
+            return UpdatePickInstructionResult.retriableError(
+                    "UNEXPECTED",
+                    "Unexpected error: " + e.getMessage());
         }
     }
 
