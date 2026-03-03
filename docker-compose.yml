@@ -2,25 +2,62 @@ services:
   # Your Spring application
   spring-temporal:
     build: .
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "9191:9191"
     environment:
-      - SPRING_KAFKA_BOOTSTRAP_SERVERS=gm-kafka:9092
+      - SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:9094
       - TEMPORAL_SERVICE_ADDRESS=temporal:7233
-      # Butler Core gRPC configuration - connects to external Butler Core container
-      - BUTLER_CORE_GRPC_ADDRESS=gmc_butler_server:9090
+      # Butler Core gRPC configuration - connects to Butler Core on host machine
+      - BUTLER_CORE_GRPC_ADDRESS=host.docker.internal:9090
       - BUTLER_CORE_GRPC_TIMEOUT_SECONDS=${BUTLER_CORE_GRPC_TIMEOUT:-30}
       # Mock disabled - connecting to real Butler Core
       - BUTLER_CORE_GRPC_MOCK_ENABLED=false
     depends_on:
-      - temporal
+      temporal:
+        condition: service_started
+      kafka:
+        condition: service_healthy
     networks:
       - default
       - temporal-network
-      - net-dev-gm-core
     restart: unless-stopped
 
-  # Temporal server
+  # ---------------- Kafka Dependencies ----------------
+
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+      - "9094:9094"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_INTERNAL:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092,PLAINTEXT_INTERNAL://kafka:9094
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,PLAINTEXT_INTERNAL://0.0.0.0:9094
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT_INTERNAL
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  # ---------------- Temporal ----------------
+
   temporal:
     image: temporalio/auto-setup:1.22.0
     ports:
@@ -34,17 +71,14 @@ services:
     depends_on:
       - postgresql
 
-  # PostgreSQL for Temporal
   postgresql:
     image: postgres:15
     environment:
       POSTGRES_USER: temporal
       POSTGRES_PASSWORD: temporal
     ports:
-      # Map container port 5432 to a non-conflicting host port
       - "55432:5432"
 
-  # Temporal UI
   temporal-ui:
     image: temporalio/ui:2.21.0
     ports:
@@ -58,6 +92,4 @@ networks:
   default:
     driver: bridge
   temporal-network:
-    external: true
-  net-dev-gm-core:
     external: true

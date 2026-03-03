@@ -6,7 +6,8 @@ import lombok.Data;
 
 @Data
 public class PickInstruction {
-    private String pickId;               // Used as WorkflowId and OrderId
+    private String pickId;               // Pick Instruction ID — used as WorkflowId
+    private String orderId;              // Butler Core Order ID (order_node.db_root_node_id)
     private String item;
     private String tpid;
     private List<String> scannableBarcodes;
@@ -17,7 +18,6 @@ public class PickInstruction {
 
     // PPS-related fields required by Butler Core
     private int ppsId;                   // PPS station ID
-    private String binId;                // Bin ID within the PPS
     private String ppsPoint;             // PPS point identifier
     private String seatName;             // Seat/station name
     private String slotref;              // Slot reference

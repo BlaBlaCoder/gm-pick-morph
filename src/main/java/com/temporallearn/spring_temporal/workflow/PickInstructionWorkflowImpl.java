@@ -126,7 +126,7 @@ public class PickInstructionWorkflowImpl implements PickInstructionWorkflow {
                             }
 
                             // Call Butler Core to update pick instruction
-                            UpdatePickInstructionDto updateDto1 = buildUpdateDto(instruction, transactionUpdate.getTransactionId());
+                            UpdatePickInstructionDto updateDto1 = buildUpdateDto(instruction, transactionUpdate);
                             UpdatePickInstructionResult updateResult = activities.updatePickInstruction(updateDto1);
                             System.out.println("Pick instruction update result - status: " + updateResult.getStatus()
                                     + ", success: " + updateResult.isSuccess()
@@ -213,23 +213,127 @@ public class PickInstructionWorkflowImpl implements PickInstructionWorkflow {
     }
 
     /**
-     * Build UpdatePickInstructionDto from PickInstruction with all required fields
-     * including ppsbinId that Butler Core validates.
+     * Build UpdatePickInstructionDto from PickInstruction and TransactionUpdate.
+     * PickInstruction provides PPS-related static data.
+     * TransactionUpdate provides transaction-specific picked item data.
      */
-    private UpdatePickInstructionDto buildUpdateDto(PickInstruction instruction, String transactionId) {
-        return UpdatePickInstructionDto.builder()
-                .orderId(instruction.getPickId())
-                .transactionId(transactionId)
+    private UpdatePickInstructionDto buildUpdateDto(PickInstruction instruction, TransactionUpdate txUpdate) {
+        UpdatePickInstructionDto.UpdatePickInstructionDtoBuilder builder = UpdatePickInstructionDto.builder()
+                .orderId(instruction.getOrderId())
+                .transactionId(txUpdate.getTransactionId())
                 .ppsId(instruction.getPpsId())
-                .ppsbinId(UpdatePickInstructionDto.PpsBinIdDto.builder()
-                        .ppsId(instruction.getPpsId())
-                        .binId(instruction.getBinId() != null ? instruction.getBinId() : "")
-                        .build())
                 .ppsPoint(instruction.getPpsPoint())
                 .seatName(instruction.getSeatName())
-                .slotref(instruction.getSlotref())
+                .slotref(txUpdate.getSlotref() != null ? txUpdate.getSlotref() : instruction.getSlotref())
                 .userLoggedIn(instruction.getUserLoggedIn())
-                .isMarkedContainerScanned(instruction.isMarkedContainerScanned())
-                .build();
+                .isMarkedContainerScanned(instruction.isMarkedContainerScanned());
+
+        // ppsbinId comes from transaction update (not known at workflow start)
+        if (txUpdate.getPpsbinId() != null) {
+            builder.ppsbinId(UpdatePickInstructionDto.PpsBinIdDto.builder()
+                    .ppsId(txUpdate.getPpsbinId().getPpsId())
+                    .binId(txUpdate.getPpsbinId().getBinId() != null ? txUpdate.getPpsbinId().getBinId() : "")
+                    .build());
+        }
+
+        // Map picked item info from TransactionUpdate
+        if (txUpdate.getPickedItemInfoList() != null) {
+            builder.pickedItemInfoList(
+                txUpdate.getPickedItemInfoList().stream()
+                    .map(this::mapPickedItemInfo)
+                    .collect(java.util.stream.Collectors.toList())
+            );
+        }
+
+        // Map node picked details from TransactionUpdate
+        if (txUpdate.getNodePickedDetails() != null) {
+            builder.nodePickedDetails(
+                txUpdate.getNodePickedDetails().stream()
+                    .map(this::mapNodePickDetails)
+                    .collect(java.util.stream.Collectors.toList())
+            );
+        }
+
+        // Map other fields from TransactionUpdate
+        if (txUpdate.getPpsbinList() != null) {
+            builder.ppsbinList(txUpdate.getPpsbinList());
+        }
+        if (txUpdate.getChecklists() != null) {
+            builder.checklists(txUpdate.getChecklists());
+        }
+        if (txUpdate.getCarrierInfo() != null) {
+            builder.carrierInfo(mapCarrierInfo(txUpdate.getCarrierInfo()));
+        }
+        if (txUpdate.getIrtBinSerial() != null) {
+            builder.irtBinSerial(txUpdate.getIrtBinSerial());
+        }
+        if (txUpdate.getDestBarcode() != null) {
+            builder.destBarcode(txUpdate.getDestBarcode());
+        }
+        if (txUpdate.getDestRollcageBarcode() != null) {
+            builder.destRollcageBarcode(txUpdate.getDestRollcageBarcode());
+        }
+        if (txUpdate.getBarcodeDataScanned() != null) {
+            builder.barcodeDataScanned(txUpdate.getBarcodeDataScanned());
+        }
+        if (txUpdate.getDanglingArea() != null) {
+            builder.danglingArea(txUpdate.getDanglingArea());
+        }
+
+        return builder.build();
+    }
+
+    private UpdatePickInstructionDto.PickedItemInfoDto mapPickedItemInfo(TransactionUpdate.PickedItemInfo src) {
+        UpdatePickInstructionDto.PickedItemInfoDto.PickedItemInfoDtoBuilder builder =
+            UpdatePickInstructionDto.PickedItemInfoDto.builder()
+                .tpid(src.getTpid())
+                .uom(src.getUom())
+                .itemUid(src.getItemUid())
+                .pickInstructionIds(src.getPickInstructionIds())
+                .pickedQty(src.getPickedQty());
+
+        if (src.getException() != null) {
+            builder.exception(UpdatePickInstructionDto.ExceptionDataDto.builder()
+                .missing(src.getException().getMissing())
+                .unscannable(src.getException().getUnscannable())
+                .physicallyDamaged(src.getException().getPhysicallyDamaged())
+                .checklistException(src.getException().getChecklistException())
+                .build());
+        }
+
+        return builder.build();
+    }
+
+    private UpdatePickInstructionDto.NodePickDetailsDto mapNodePickDetails(TransactionUpdate.NodePickDetails src) {
+        UpdatePickInstructionDto.NodePickDetailsDto.NodePickDetailsDtoBuilder builder =
+            UpdatePickInstructionDto.NodePickDetailsDto.builder()
+                .id(src.getId())
+                .type(src.getType());
+
+        if (src.getChildren() != null) {
+            builder.children(
+                src.getChildren().stream()
+                    .map(this::mapNodePickDetails)
+                    .collect(java.util.stream.Collectors.toList())
+            );
+        }
+
+        if (src.getDetails() != null) {
+            builder.details(UpdatePickInstructionDto.NodePickDetailsInfoDto.builder()
+                .quantity(src.getDetails().getQuantity())
+                .transactionType(src.getDetails().getTransactionType())
+                .barcodeReferences(src.getDetails().getBarcodeReferences())
+                .build());
+        }
+
+        return builder.build();
+    }
+
+    private UpdatePickInstructionDto.CarrierInfoDto mapCarrierInfo(TransactionUpdate.CarrierInfo src) {
+        return UpdatePickInstructionDto.CarrierInfoDto.builder()
+            .type(src.getType())
+            .carrierType(src.getCarrierType())
+            .barcode(src.getBarcode())
+            .build();
     }
 }

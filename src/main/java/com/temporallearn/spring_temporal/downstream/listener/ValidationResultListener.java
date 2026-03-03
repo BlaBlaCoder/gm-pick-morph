@@ -57,12 +57,12 @@ public class ValidationResultListener {
             return;
         }
 
-        log.info("Received validation result | orderId: {} | transactionId: {} | success: {}",
-                result.getOrderId(),
+        log.info("Received validation result | pickId: {} | transactionId: {} | success: {}",
+                result.getPickId(),
                 result.getTransactionId(),
                 result.isSuccess());
 
-        String workflowId = "Order_workflow_" + result.getOrderId();
+        String workflowId = "Order_workflow_" + result.getPickId();
 
         try {
             WorkflowClient workflowClient = WorkflowClient.newInstance(serviceStubs);
@@ -78,8 +78,8 @@ public class ValidationResultListener {
                     workflowId, result.isSuccess());
 
         } catch (WorkflowNotFoundException e) {
-            log.error("Workflow not found for workflowId: {}. Validation result dropped. orderId: {}",
-                    workflowId, result.getOrderId());
+            log.error("Workflow not found for workflowId: {}. Validation result dropped. pickId: {}",
+                    workflowId, result.getPickId());
         } catch (Exception e) {
             log.error("Failed to send validation result signal to workflow: {} | error: {}",
                     workflowId, e.getMessage(), e);

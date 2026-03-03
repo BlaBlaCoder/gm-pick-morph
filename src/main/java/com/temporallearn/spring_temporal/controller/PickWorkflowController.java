@@ -59,16 +59,16 @@ public class PickWorkflowController {
      */
     @PostMapping("/validate")
     public ResponseEntity<String> sendValidationResult(@RequestBody ValidationResult result) {
-        log.info("Publishing validation result to Kafka for orderId: {}, transactionId: {}",
-                result.getOrderId(), result.getTransactionId());
+        log.info("Publishing validation result to Kafka for pickId: {}, transactionId: {}",
+                result.getPickId(), result.getTransactionId());
 
-        kafkaTemplate.send(VALIDATION_RESULTS_TOPIC, result.getOrderId(), result);
+        kafkaTemplate.send(VALIDATION_RESULTS_TOPIC, result.getPickId(), result);
 
-        log.info("Validation result published to topic '{}' for orderId: {}",
-                VALIDATION_RESULTS_TOPIC, result.getOrderId());
+        log.info("Validation result published to topic '{}' for pickId: {}",
+                VALIDATION_RESULTS_TOPIC, result.getPickId());
 
-        return ResponseEntity.ok("Validation result published to Kafka for orderId: "
-                + result.getOrderId() + ", transactionId: " + result.getTransactionId());
+        return ResponseEntity.ok("Validation result published to Kafka for pickId: "
+                + result.getPickId() + ", transactionId: " + result.getTransactionId());
     }
 
     /**

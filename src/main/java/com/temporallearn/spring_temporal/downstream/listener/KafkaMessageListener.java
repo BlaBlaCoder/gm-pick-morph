@@ -34,7 +34,6 @@ public class KafkaMessageListener {
         pi.setQty(3);
         // PPS-related fields required by Butler Core
         pi.setPpsId(1);
-        pi.setBinId("BIN-001");
         pi.setPpsPoint("PPS-POINT-01");
         pi.setSeatName("SEAT-01");
         pi.setSlotref("SLOT-REF-01");
