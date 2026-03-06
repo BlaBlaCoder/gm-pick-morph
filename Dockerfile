@@ -15,11 +15,8 @@ RUN groupadd -r appgroup && useradd -r -g appgroup appuser
 # Install curl for health checks
 RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
 
-# Copy the built jar
-COPY --from=build /app/target/*.jar app.jar
-
-# Set ownership
-RUN chown -R appuser:appgroup /app
+# Copy the built jar with ownership set in one layer (avoids duplicate ~78 MB layer)
+COPY --chown=appuser:appgroup --from=build /app/target/*.jar app.jar
 USER appuser
 
 # Health check

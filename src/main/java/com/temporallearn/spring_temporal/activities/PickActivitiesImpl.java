@@ -1,53 +1,88 @@
 package com.temporallearn.spring_temporal.activities;
 
+import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Component;
 
-import com.temporallearn.spring_temporal.dto.Order;
-import com.temporallearn.spring_temporal.dto.OrderLine;
+import com.temporallearn.spring_temporal.dto.OrderDTO;
 import com.temporallearn.spring_temporal.dto.PickInstruction;
 import com.temporallearn.spring_temporal.dto.TransactionUpdate;
 import com.temporallearn.spring_temporal.dto.UpdatePickInstructionDto;
 import com.temporallearn.spring_temporal.dto.UpdatePickInstructionResult;
+import com.temporallearn.spring_temporal.entity.OrderEntity;
+import com.temporallearn.spring_temporal.entity.OrderLineEntity;
+import com.temporallearn.spring_temporal.entity.OrderStatusEnum;
+import com.temporallearn.spring_temporal.entity.OrderSubStatusEnum;
+import com.temporallearn.spring_temporal.entity.PickInstructionEntity;
+import com.temporallearn.spring_temporal.entity.TransactionStatusEnum;
 import com.temporallearn.spring_temporal.grpc.ButlerCoreGrpcClient;
+import com.temporallearn.spring_temporal.repository.OrderLineRepository;
+import com.temporallearn.spring_temporal.repository.OrderRepository;
+import com.temporallearn.spring_temporal.repository.PickInstructionRepository;
 import com.greyorange.butler.core.grpc.GetPickInstructionStatusResponse;
 
 import lombok.extern.slf4j.Slf4j;
+
+import java.time.Instant;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
 
 
 @Component
 @Slf4j
 public class PickActivitiesImpl implements PickActivities {
 
+
+    @Autowired
+    private KafkaOrderCreationStep kafkaOrderCreationStep;
+
+    private List<IFlowStep> steps;
+
+    @PostConstruct
+    private void initSteps() {
+        steps = List.of(
+            kafkaOrderCreationStep,
+            new ValidOrderCreationStep(),
+            new TransacationProcessingStep()
+        );
+    }
+    
     @Autowired
     private KafkaTemplate<String, Object> kafkaTemplate;
 
     @Autowired
     private ButlerCoreGrpcClient butlerCoreGrpcClient;
 
-    // Assuming you have a Repository for DB operations
-    // @Autowired private PickInstructionRepository repository;
+    @Autowired
+    private OrderRepository orderRepository;
+
+
+    @Override
+    public IContext execute(IContext context) {
+            log.info("Starting PickActivities workflow execution with context: {}", context);
+            for (IFlowStep step : steps) {
+                try {
+                     step.Validate(context);
+                     step.process(context);
+                     step.postprocess(context);
+
+                } catch (Exception e) {
+                    log.error("Error executing step {}: {}", step.getClass().getSimpleName(), e.getMessage(), e);
+                    throw new RuntimeException("Workflow execution failed at step " + step.getClass().getSimpleName() + ": " + e.getMessage(), e);
+                }
+            }
+            log.info("Completed PickActivities workflow execution with final context: {}", context);
+        return null;
+    }
 
     @Override
     public void publishOrderToKafka(PickInstruction pi) {
-        // Transformation Logic: PickInstruction -> Order
-        Order order = new Order();
-        order.setOrderId(pi.getPickId()); // Use PI ID as Order ID
-        OrderLine line = new OrderLine();
-        line.setPickInstructionId(pi.getPickId());
-        line.setItem(pi.getItem());
-        line.setQty(pi.getQty());
-        line.setUom(pi.getUom());
-        line.setScannableBarcodes(pi.getScannableBarcodes());
-        line.setPickLocation(pi.getPickLocation());
-        line.setDropLocation(pi.getDropLocation());
-
-        order.setOrderLines(java.util.List.of(line));
-
-        // Publish to Kafka
-        kafkaTemplate.send("orders-topic", order.getOrderId(), order);
-        System.out.println("Published Order to Kafka: " + order.getOrderId());
+        // Persist to PostgreSQL (skip if already saved — handles RETRY calls)
+        
+        // log.info("Published OrderDTO to Kafka topic '{}' for orderId: {}", ordersTopic, orderDTO.getOrderId());
     }
 
     @Override
@@ -90,9 +125,14 @@ public class PickActivitiesImpl implements PickActivities {
 
     @Override
     public void markPickInstructionComplete(String pickId) {
-        System.out.println("Finalizing Workflow: Pick Instruction " + pickId + " is COMPLETE.");
-        //Check and mark pi complete from butler core
-        // repository.updateStatus(pickId, "COMPLETED");
+        log.info("Marking order COMPLETED for pickId: {}", pickId);
+        orderRepository.findByOrderId(pickId).ifPresentOrElse(order -> {
+            order.setStatus(OrderStatusEnum.COMPLETE);
+            order.setSubStatus(OrderSubStatusEnum.DONE);
+            order.setUpdatedAt(Instant.now());
+            orderRepository.save(order);
+            log.info("Order status updated to COMPLETED/DONE for pickId: {}", pickId);
+        }, () -> log.warn("Order not found for pickId: {} — cannot mark complete", pickId));
     }
 
     @Override
@@ -100,14 +140,19 @@ public class PickActivitiesImpl implements PickActivities {
         log.error("Pick Instruction FAILED - pickId: {}, transactionId: {}, reason: {}",
                 pickId, transactionId, failureReason);
 
-        System.out.println("Finalizing Workflow: Pick Instruction " + pickId + " FAILED. Reason: " + failureReason);
+        // Derive substatus: "Cancelled" prefix → CANCELLED, otherwise → EXCEPTION
+        OrderSubStatusEnum subStatus = (failureReason != null && failureReason.startsWith("Cancelled"))
+                ? OrderSubStatusEnum.CANCELLED
+                : OrderSubStatusEnum.EXCEPTION;
 
-        // Update database with failed status
-        // repository.updateStatus(pickId, "FAILED");
-        // repository.setFailureReason(pickId, failureReason);
-
-        // Optionally notify upstream system about the failure
-        // notificationService.notifyPickInstructionFailed(pickId, transactionId, failureReason);
+        orderRepository.findByOrderId(pickId).ifPresentOrElse(order -> {
+            order.setStatus(OrderStatusEnum.FAILED);
+            order.setSubStatus(subStatus);
+            order.setFailureReason(failureReason);
+            order.setUpdatedAt(Instant.now());
+            orderRepository.save(order);
+            log.info("Order status updated to FAILED/{} for pickId: {}", subStatus, pickId);
+        }, () -> log.warn("Order not found for pickId: {} — cannot mark failed", pickId));
     }
 
     @Override
@@ -125,21 +170,143 @@ public class PickActivitiesImpl implements PickActivities {
 
     @Override
     public boolean processTransactionUpdate(String pickId, TransactionUpdate transactionUpdate) {
-        // Process the transaction update - update DB, check completion status
-        log.info("Processing transaction update for pickId: {}, transactionId: {}, type: {}",
-                pickId, transactionUpdate.getTransactionId(), transactionUpdate.getTransactionType());
+        log.info("Processing transaction update for pickId: {}, transactionId: {}, status: {}, command: {}",
+                pickId, transactionUpdate.getTransactionId(),
+                transactionUpdate.getStatus(), transactionUpdate.getCommand());
 
-        // Example: Update database with transaction details
-        // repository.updateTransaction(pickId, transactionUpdate);
+        String txStatus  = transactionUpdate.getStatus();
+        String txCommand = transactionUpdate.getCommand() != null
+                ? transactionUpdate.getCommand().toUpperCase() : "UPDATE";
 
-        // Check if this is a completion status
-        boolean isComplete = "COMPLETED".equals(transactionUpdate.getStatus());
+        OrderStatusEnum    incomingStatus    = resolveOrderStatus(txStatus, txCommand);
+        OrderSubStatusEnum incomingSubStatus = resolveOrderSubStatus(txStatus, txCommand);
 
-        System.out.println("Transaction processed for PI: " + pickId +
-                ", Status: " + transactionUpdate.getStatus() +
-                ", Complete: " + isComplete);
+        orderRepository.findByOrderId(pickId).ifPresentOrElse(order -> {
+            OrderStatusEnum    currentStatus    = order.getStatus();
+            OrderSubStatusEnum currentSubStatus = order.getSubStatus();
 
-        return isComplete;
+            OrderStatusEnum    mergedStatus    = mergeOrderStatus(currentStatus, incomingStatus);
+            OrderSubStatusEnum mergedSubStatus = mergeOrderSubStatus(
+                    currentStatus, currentSubStatus, incomingStatus, incomingSubStatus);
+
+            order.setStatus(mergedStatus);
+            order.setSubStatus(mergedSubStatus);
+            if (OrderStatusEnum.FAILED.equals(mergedStatus)) {
+                order.setFailureReason(transactionUpdate.getAdditionalInfo());
+            } else {
+                order.setFailureReason(null);
+            }
+            order.setUpdatedAt(Instant.now());
+            orderRepository.save(order);
+            log.info("Order status merged: {}/{} + {}/{} → {}/{} for pickId: {}",
+                    currentStatus, currentSubStatus,
+                    incomingStatus, incomingSubStatus,
+                    mergedStatus, mergedSubStatus, pickId);
+        }, () -> log.warn("Order not found for pickId: {} — cannot apply transaction update", pickId));
+
+        TransactionStatusEnum ts = parseTransactionStatus(transactionUpdate.getStatus());
+        return ts.isTerminal();
+    }
+
+    /**
+     * Merges current and incoming order-level status.
+     * If either side is PROCESSING (active transaction), the order stays PROCESSING.
+     */
+    private OrderStatusEnum mergeOrderStatus(OrderStatusEnum current, OrderStatusEnum incoming) {
+        if (current == null) return incoming;
+        if (OrderStatusEnum.PENDING.equals(current) || OrderStatusEnum.PENDING.equals(incoming)) {
+            return OrderStatusEnum.PENDING;
+        }
+        if (OrderStatusEnum.FAILED.equals(current) && OrderStatusEnum.FAILED.equals(incoming)) {
+            return OrderStatusEnum.FAILED;
+        }
+        return incoming;
+    }
+
+    /**
+     * Merges current and incoming subStatus based on the combination of active transaction states.
+     *
+     * current PROCESSING/PICKING  + incoming FAILED(MISSING/DAMAGED) → PROCESSING/PARTIAL_PICKING
+     * current FAILED(MISSING)     + incoming PROCESSING/PICKING       → PROCESSING/EXCEPTION
+     * current PROCESSING          + incoming PROCESSING               → incoming substatus
+     * current FAILED              + incoming FAILED                   → keep current substatus (first failure wins)
+     */
+    private OrderSubStatusEnum mergeOrderSubStatus(
+            OrderStatusEnum currentStatus, OrderSubStatusEnum currentSubStatus,
+            OrderStatusEnum incomingStatus, OrderSubStatusEnum incomingSubStatus) {
+
+        if (currentStatus == null) return incomingSubStatus;
+
+        boolean currentIsProcessing = OrderStatusEnum.PENDING.equals(currentStatus);
+        boolean incomingIsProcessing = OrderStatusEnum.PENDING.equals(incomingStatus);
+        boolean currentIsFailed     = OrderStatusEnum.FAILED.equals(currentStatus);
+        boolean incomingIsFailed    = OrderStatusEnum.FAILED.equals(incomingStatus);
+
+        // PICKING → MISSING/DAMAGED: partial pick — some items found, some missing
+        if (currentIsProcessing && incomingIsFailed) {
+            return OrderSubStatusEnum.PARTIAL_PICKING;
+        }
+
+        // MISSING/DAMAGED → PICKING: exception — failure was first, picking resumed for other items
+        if (currentIsFailed && incomingIsProcessing) {
+            return OrderSubStatusEnum.EXCEPTION;
+        }
+
+        // Both processing → take the incoming substatus (latest active state)
+        if (currentIsProcessing && incomingIsProcessing) {
+            return incomingSubStatus;
+        }
+
+        // Both failed → keep current (first failure description is preserved)
+        if (currentIsFailed && incomingIsFailed) {
+            return currentSubStatus;
+        }
+
+        return incomingSubStatus;
+    }
+
+    private OrderStatusEnum resolveOrderStatus(String txStatus, String txCommand) {
+        if ("CANCEL".equals(txCommand))   return OrderStatusEnum.COMPLETE;
+        if ("COMPLETE".equals(txCommand)) return OrderStatusEnum.COMPLETE;
+        TransactionStatusEnum ts = parseTransactionStatus(txStatus);
+        return switch (ts) {
+            case CREATED                  -> OrderStatusEnum.CREATED;
+            case PALLETIZING,
+                 PALLETIZED,
+                 PICKING,
+                 PICKED                   -> OrderStatusEnum.PENDING;
+            case COMPLETED                -> OrderStatusEnum.COMPLETE;
+            case FAILED,
+                 MISSING,
+                 DAMAGED                  -> OrderStatusEnum.FAILED;
+        };
+    }
+
+    private OrderSubStatusEnum resolveOrderSubStatus(String txStatus, String txCommand) {
+        if ("CANCEL".equals(txCommand))   return OrderSubStatusEnum.CANCELLED;
+        if ("COMPLETE".equals(txCommand)) return OrderSubStatusEnum.DONE;
+        TransactionStatusEnum ts = parseTransactionStatus(txStatus);
+        return switch (ts) {
+            case CREATED     -> OrderSubStatusEnum.PENDING;
+            case PALLETIZING -> OrderSubStatusEnum.PALLETIZING;
+            case PALLETIZED  -> OrderSubStatusEnum.PALLETIZED;
+            case PICKING     -> OrderSubStatusEnum.PICKING;
+            case PICKED      -> OrderSubStatusEnum.PICKED;
+            case COMPLETED   -> OrderSubStatusEnum.DONE;
+            case FAILED      -> OrderSubStatusEnum.EXCEPTION;
+            case MISSING     -> OrderSubStatusEnum.MISSING;
+            case DAMAGED     -> OrderSubStatusEnum.DAMAGED;
+        };
+    }
+
+    private TransactionStatusEnum parseTransactionStatus(String txStatus) {
+        if (txStatus == null) return TransactionStatusEnum.PICKING;
+        try {
+            return TransactionStatusEnum.valueOf(txStatus.toUpperCase());
+        } catch (IllegalArgumentException e) {
+            log.warn("Unknown transaction status '{}', defaulting to PICKING", txStatus);
+            return TransactionStatusEnum.PICKING;
+        }
     }
 
     @Override

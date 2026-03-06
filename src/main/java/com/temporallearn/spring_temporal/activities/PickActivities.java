@@ -7,9 +7,13 @@ import com.temporallearn.spring_temporal.dto.UpdatePickInstructionResult;
 
 import io.temporal.activity.ActivityInterface;
 import io.temporal.activity.ActivityMethod;
+import jakarta.persistence.ExcludeDefaultListeners;
 
 @ActivityInterface
 public interface PickActivities {
+
+    @ActivityMethod
+    IContext execute(IContext context);
 
     @ActivityMethod
     void publishOrderToKafka(PickInstruction instruction);

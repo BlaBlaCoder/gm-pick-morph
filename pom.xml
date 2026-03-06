@@ -28,9 +28,9 @@
 	</scm>
 	<properties>
 		<java.version>17</java.version>
-		<grpc.version>1.58.0</grpc.version>
-		<protobuf.version>3.25.1</protobuf.version>
-		<protoc.version>3.25.1</protoc.version>
+		<grpc.version>1.66.0</grpc.version>
+		<protobuf.version>3.25.5</protobuf.version>
+		<protoc.version>3.25.5</protoc.version>
 	</properties>
 	
 	<dependencyManagement>
@@ -111,6 +111,19 @@
 		    <groupId>org.springframework.kafka</groupId>
 		    <artifactId>spring-kafka</artifactId>
 		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-data-jpa</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.postgresql</groupId>
+			<artifactId>postgresql</artifactId>
+			<scope>runtime</scope>
+		</dependency>
+		<dependency>
+			<groupId>com.fasterxml.jackson.core</groupId>
+			<artifactId>jackson-databind</artifactId>
+		</dependency>
 	</dependencies>
 
 	<build>
@@ -166,6 +179,14 @@
 							<artifactId>lombok</artifactId>
 						</exclude>
 					</excludes>
+					<!-- Enable layered jar to produce smaller immutable layers for containers -->
+					<layers>
+						<enabled>true</enabled>
+					</layers>
+					<!-- Do not include system scope dependencies in the repackaged archive -->
+					<includeSystemScope>false</includeSystemScope>
+					<!-- Exclude devtools if present to reduce runtime size -->
+					<excludeDevtools>true</excludeDevtools>
 				</configuration>
 			</plugin>
 		</plugins>
