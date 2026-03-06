@@ -164,11 +164,8 @@ public class PickInstructionWorkflowImpl implements PickInstructionWorkflow {
                                 }
                             }
 
-                            // SUCCESS — process the transaction update
-                            boolean txComplete = activities.processTransactionUpdate(
-                                instruction.getPickId(),
-                                transactionUpdate
-                            );
+                            // SUCCESS — check completion status from butler_server
+                            boolean txComplete = activities.isPickInstructionComplete(instruction.getPickId());
 
                             if (txComplete || "COMPLETED".equals(transactionUpdate.getStatus())) {
                                 System.out.println("Transaction COMPLETED for Pick ID: " + instruction.getPickId());
