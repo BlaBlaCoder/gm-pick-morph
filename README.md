@@ -27,6 +27,28 @@ To stop everything:
 docker compose down
 ```
 
+## Autoscaler
+
+This repository includes an autoscaler script (`autoscale.sh`) that monitors the `spring-temporal` container memory and scales the Docker Swarm service when needed.
+
+Quick start (with Swarm):
+
+```bash
+# ensure Docker Swarm is active (init if not)
+docker info --format '{{.Swarm.LocalNodeState}}' | grep -q active || docker swarm init
+
+# start services
+docker compose up -d
+
+# run autoscaler (background)
+./autoscale.sh > autoscale.log 2>&1 &
+
+# watch autoscaler logs
+tail -f autoscale.log
+```
+
+If you don't enable Swarm, run `./autoscale.sh` — it will operate in monitor-only mode and log a warning recommending `docker swarm init` to enable scaling.
+
 ## Local build (without Docker)
 
 ```bash
