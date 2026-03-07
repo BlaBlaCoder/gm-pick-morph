@@ -67,9 +67,10 @@ public class PickActivitiesImpl implements PickActivities {
         // responses and treat them as success (idempotent write).
         String txId = dto.getTransactionId();
         int attempt = 0;
+        UpdatePickInstructionResult result = UpdatePickInstructionResult.permanentError("UNKNOWN","No result");
         while (true) {
             attempt++;
-            UpdatePickInstructionResult result = butlerCoreGrpcClient.updatePickInstruction(dto);
+            result = butlerCoreGrpcClient.updatePickInstruction(dto);
 
             log.info("Pick instruction update result - orderId: {}, status: {}, success: {}, retriable: {}, errorCode: {}",
                     dto.getOrderId(), result.getStatus(), result.isSuccess(),
@@ -132,8 +133,11 @@ public class PickActivitiesImpl implements PickActivities {
                     log.warn("Failed to persist transaction FAILED status for txId: {}", txId, e);
                 }
             }
-            return result;
+            // exit loop and return the last result
+            break;
         }
+
+        return result;
     }
 
     @Override
@@ -289,7 +293,13 @@ public class PickActivitiesImpl implements PickActivities {
                     Thread.currentThread().interrupt();
                     log.warn("Interrupted during processing backoff", ie);
                     if (txId != null && !txId.isEmpty()) {
-                        transactionStatusMap.put(txId, "FAILED");
+                        try {
+                            com.temporallearn.spring_temporal.model.TransactionStatus ts = new com.temporallearn.spring_temporal.model.TransactionStatus(
+                                    txId, pickId, "FAILED", java.time.Instant.now());
+                            transactionStatusRepository.save(ts);
+                        } catch (Exception ex) {
+                            log.warn("Failed to persist FAILED status for txId: {} after interruption", txId, ex);
+                        }
                     }
                     return false;
                 }
