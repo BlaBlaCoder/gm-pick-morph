@@ -2,8 +2,9 @@ package com.temporallearn.spring_temporal.workflow;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
-
+import java.util.Map;
 
 import com.temporallearn.spring_temporal.activities.PickActivities;
 import com.temporallearn.spring_temporal.dto.PickInstruction;
@@ -37,165 +38,169 @@ public class PickInstructionWorkflowImpl implements PickInstructionWorkflow {
 
     @Override
     public void startWorkflow(PickInstruction instruction) {
-        System.out.println("Workflow started for Pick ID: " + instruction.getPickId());
+                    Map<String,Object> context =  new HashMap<String, Object>();
+            context.put("validation_object",validationResult); 
+            context.put("transaction_object",pendingTransactionUpdates);
+            activities.execute(context);
+        // System.out.println("Workflow started for Pick ID: " + instruction.getPickId());
 
-        try {
-            // 1. Logic: Transform & Publish
-            activities.publishOrderToKafka(instruction);
+        // try {
+        //     // 1. Logic: Transform & Publish
 
-            // 2. TEMPORAL PART: The workflow halts here.
-            // No CPU is used. It waits for the 'onValidationResult' signal.
-            Workflow.await(() -> validationResult != null);
 
-            if (!validationResult.isSuccess()) {
-                //call upstream notification to mark PI as failed and wait for response
-                finalStatus = "FAILED";
-                finalFailureReason = "Validation failed";
-                return; // Workflow ends → finally runs onWorkflowComplete
-            }
+        //     // 2. TEMPORAL PART: The workflow halts here.
+        //     // No CPU is used. It waits for the 'onValidationResult' signal.
+        //     Workflow.await(() -> validationResult != null);
 
-            // 3a. Check completion status via separate RPC (response no longer contains isComplete)
-            boolean isComplete = activities.isPickInstructionComplete(instruction.getPickId());
+        //     if (!validationResult.isSuccess()) {
+        //         //call upstream notification to mark PI as failed and wait for response
+        //         finalStatus = "FAILED";
+        //         finalFailureReason = "Validation failed";
+        //         return; // Workflow ends → finally runs onWorkflowComplete
+        //     }
 
-            if (isComplete) {
-                activities.markPickInstructionComplete(instruction.getPickId());
-                finalStatus = "COMPLETED";
-                return; // Already complete → finally runs onWorkflowComplete
-            }
+        //     // 3a. Check completion status via separate RPC (response no longer contains isComplete)
+        //     boolean isComplete = activities.isPickInstructionComplete(instruction.getPickId());
 
-            // 4. Continue processing multiple transaction update signals
-            while (!workflowComplete) {
-                System.out.println("Workflow waiting for transaction updates for Pick ID: " + instruction.getPickId());
-                Workflow.await(() -> !pendingTransactionUpdates.isEmpty() || workflowComplete);
-                System.out.println("Workflow woke up for Pick ID: " + instruction.getPickId() + ", pending updates: " + pendingTransactionUpdates.size());
+        //     if (isComplete) {
+        //         activities.markPickInstructionComplete(instruction.getPickId());
+        //         finalStatus = "COMPLETED";
+        //         return; // Already complete → finally runs onWorkflowComplete
+        //     }
 
-                if (workflowComplete) {
-                    break;
-                }
-                System.out.println("Received signal to process transaction updates for Pick ID: " + instruction.getPickId());
+        //     // 4. Continue processing multiple transaction update signals
+        //     while (!workflowComplete) {
+        //         System.out.println("Workflow waiting for transaction updates for Pick ID: " + instruction.getPickId());
+        //         Workflow.await(() -> !pendingTransactionUpdates.isEmpty() || workflowComplete);
+        //         System.out.println("Workflow woke up for Pick ID: " + instruction.getPickId() + ", pending updates: " + pendingTransactionUpdates.size());
 
-                // Process all pending transaction updates
-                while (!pendingTransactionUpdates.isEmpty()) {
-                    TransactionUpdate transactionUpdate = pendingTransactionUpdates.remove(0);
+        //         if (workflowComplete) {
+        //             break;
+        //         }
+        //         System.out.println("Received signal to process transaction updates for Pick ID: " + instruction.getPickId());
 
-                    String command = transactionUpdate.getCommand();
-                    System.out.println("Processing transaction update - Command: " + command
-                            + ", TransactionId: " + transactionUpdate.getTransactionId()
-                            + ", Status: " + transactionUpdate.getStatus());
+        //         // Process all pending transaction updates
+        //         while (!pendingTransactionUpdates.isEmpty()) {
+        //             TransactionUpdate transactionUpdate = pendingTransactionUpdates.remove(0);
 
-                    // Send Kafka event after getting transaction details
-                    activities.sendTransactionKafkaEvent(transactionUpdate);
+        //             String command = transactionUpdate.getCommand();
+        //             System.out.println("Processing transaction update - Command: " + command
+        //                     + ", TransactionId: " + transactionUpdate.getTransactionId()
+        //                     + ", Status: " + transactionUpdate.getStatus());
 
-                    // Handle commands
-                    switch (command != null ? command.toUpperCase() : "UPDATE") {
-                        case "CANCEL":
-                            System.out.println("CANCEL command received for Pick ID: " + instruction.getPickId());
-                            activities.markPickInstructionFailed(instruction.getPickId(),
-                                    transactionUpdate.getTransactionId(),
-                                    "Cancelled: " + transactionUpdate.getAdditionalInfo());
-                            finalStatus = "CANCELLED";
-                            finalFailureReason = "Cancelled: " + transactionUpdate.getAdditionalInfo();
-                            workflowComplete = true;
-                            break;
+        //             // Send Kafka event after getting transaction details
+        //             activities.sendTransactionKafkaEvent(transactionUpdate);
 
-                        case "COMPLETE":
-                            System.out.println("COMPLETE command received for Pick ID: " + instruction.getPickId());
-                            activities.markPickInstructionComplete(instruction.getPickId());
-                            finalStatus = "COMPLETED";
-                            workflowComplete = true;
-                            break;
+        //             // Handle commands
+        //             switch (command != null ? command.toUpperCase() : "UPDATE") {
+        //                 case "CANCEL":
+        //                     System.out.println("CANCEL command received for Pick ID: " + instruction.getPickId());
+        //                     activities.markPickInstructionFailed(instruction.getPickId(),
+        //                             transactionUpdate.getTransactionId(),
+        //                             "Cancelled: " + transactionUpdate.getAdditionalInfo());
+        //                     finalStatus = "CANCELLED";
+        //                     finalFailureReason = "Cancelled: " + transactionUpdate.getAdditionalInfo();
+        //                     workflowComplete = true;
+        //                     break;
 
-                        case "RETRY":
-                            System.out.println("RETRY command received for Pick ID: " + instruction.getPickId());
-                            activities.publishOrderToKafka(instruction);
-                            break;
+        //                 case "COMPLETE":
+        //                     System.out.println("COMPLETE command received for Pick ID: " + instruction.getPickId());
+        //                     activities.markPickInstructionComplete(instruction.getPickId());
+        //                     finalStatus = "COMPLETED";
+        //                     workflowComplete = true;
+        //                     break;
 
-                        case "UPDATE":
-                        default:
-                            // Handle FAILED transaction from downstream — end workflow
-                            if ("FAILED".equals(transactionUpdate.getStatus())) {
-                                System.out.println("Transaction FAILED for Pick ID: " + instruction.getPickId()
-                                        + ", Transaction ID: " + transactionUpdate.getTransactionId());
-                                activities.markPickInstructionFailed(instruction.getPickId(),
-                                        transactionUpdate.getTransactionId(),
-                                        transactionUpdate.getAdditionalInfo());
-                                finalStatus = "FAILED";
-                                finalFailureReason = transactionUpdate.getAdditionalInfo();
-                                workflowComplete = true;
-                                break;
-                            }
+        //                 case "RETRY":
+        //                     System.out.println("RETRY command received for Pick ID: " + instruction.getPickId());
+        //                     activities.publishOrderToKafka(instruction);
+        //                     break;
 
-                            // Call Butler Core to update pick instruction
-                            UpdatePickInstructionDto updateDto1 = buildUpdateDto(instruction, transactionUpdate.getTransactionId());
-                            UpdatePickInstructionResult updateResult = activities.updatePickInstruction(updateDto1);
-                            System.out.println("Pick instruction update result - status: " + updateResult.getStatus()
-                                    + ", success: " + updateResult.isSuccess()
-                                    + ", retriable: " + updateResult.isRetriable()
-                                    + ", errorCode: " + updateResult.getErrorCode());
+        //                 case "UPDATE":
+        //                 default:
+        //                     // Handle FAILED transaction from downstream — end workflow
+        //                     if ("FAILED".equals(transactionUpdate.getStatus())) {
+        //                         System.out.println("Transaction FAILED for Pick ID: " + instruction.getPickId()
+        //                                 + ", Transaction ID: " + transactionUpdate.getTransactionId());
+        //                         activities.markPickInstructionFailed(instruction.getPickId(),
+        //                                 transactionUpdate.getTransactionId(),
+        //                                 transactionUpdate.getAdditionalInfo());
+        //                         finalStatus = "FAILED";
+        //                         finalFailureReason = transactionUpdate.getAdditionalInfo();
+        //                         workflowComplete = true;
+        //                         break;
+        //                     }
 
-                            if (!updateResult.isSuccess()) {
-                                if (updateResult.isRetriable()) {
-                                    // RETRIABLE ERROR: republish Kafka order event and go back to listening
-                                    System.out.println("RETRIABLE error from Butler Core for Pick ID: "
-                                            + instruction.getPickId()
-                                            + " [" + updateResult.getErrorCode() + ": " + updateResult.getMessage()
-                                            + "] — republishing order to Kafka and continuing to listen");
-                                    activities.publishOrderToKafka(instruction);
-                                    // Don't set workflowComplete — continue the while loop to wait for next update
-                                    break;
-                                } else {
-                                    // NON-RETRIABLE ERROR: mark failure internally and in Butler Core
-                                    System.out.println("NON-RETRIABLE error from Butler Core for Pick ID: "
-                                            + instruction.getPickId()
-                                            + " [" + updateResult.getErrorCode() + ": " + updateResult.getMessage()
-                                            + "] — marking failure in both services");
-                                    activities.markPickInstructionFailed(instruction.getPickId(),
-                                            transactionUpdate.getTransactionId(),
-                                            "Butler Core error [" + updateResult.getErrorCode() + "]: "
-                                                    + updateResult.getMessage());
-                                    activities.markFailureInButlerCore(instruction.getPickId(),
-                                            updateResult.getErrorCode(),
-                                            updateResult.getMessage());
-                                    finalStatus = "FAILED";
-                                    finalFailureReason = "Non-retriable Butler Core error ["
-                                            + updateResult.getErrorCode() + "]: " + updateResult.getMessage();
-                                    workflowComplete = true;
-                                    break;
-                                }
-                            }
+        //                     // Call Butler Core to update pick instruction
+        //                     UpdatePickInstructionDto updateDto1 = buildUpdateDto(instruction, transactionUpdate.getTransactionId());
+        //                     UpdatePickInstructionResult updateResult = activities.updatePickInstruction(updateDto1);
+        //                     System.out.println("Pick instruction update result - status: " + updateResult.getStatus()
+        //                             + ", success: " + updateResult.isSuccess()
+        //                             + ", retriable: " + updateResult.isRetriable()
+        //                             + ", errorCode: " + updateResult.getErrorCode());
 
-                            // SUCCESS — process the transaction update
-                            boolean txComplete = activities.processTransactionUpdate(
-                                instruction.getPickId(),
-                                transactionUpdate
-                            );
+        //                     if (!updateResult.isSuccess()) {
+        //                         if (updateResult.isRetriable()) {
+        //                             // RETRIABLE ERROR: republish Kafka order event and go back to listening
+        //                             System.out.println("RETRIABLE error from Butler Core for Pick ID: "
+        //                                     + instruction.getPickId()
+        //                                     + " [" + updateResult.getErrorCode() + ": " + updateResult.getMessage()
+        //                                     + "] — republishing order to Kafka and continuing to listen");
+        //                             activities.publishOrderToKafka(instruction);
+        //                             // Don't set workflowComplete — continue the while loop to wait for next update
+        //                             break;
+        //                         } else {
+        //                             // NON-RETRIABLE ERROR: mark failure internally and in Butler Core
+        //                             System.out.println("NON-RETRIABLE error from Butler Core for Pick ID: "
+        //                                     + instruction.getPickId()
+        //                                     + " [" + updateResult.getErrorCode() + ": " + updateResult.getMessage()
+        //                                     + "] — marking failure in both services");
+        //                             activities.markPickInstructionFailed(instruction.getPickId(),
+        //                                     transactionUpdate.getTransactionId(),
+        //                                     "Butler Core error [" + updateResult.getErrorCode() + "]: "
+        //                                             + updateResult.getMessage());
+        //                             activities.markFailureInButlerCore(instruction.getPickId(),
+        //                                     updateResult.getErrorCode(),
+        //                                     updateResult.getMessage());
+        //                             finalStatus = "FAILED";
+        //                             finalFailureReason = "Non-retriable Butler Core error ["
+        //                                     + updateResult.getErrorCode() + "]: " + updateResult.getMessage();
+        //                             workflowComplete = true;
+        //                             break;
+        //                         }
+        //                     }
 
-                            if (txComplete || "COMPLETED".equals(transactionUpdate.getStatus())) {
-                                System.out.println("Transaction COMPLETED for Pick ID: " + instruction.getPickId());
-                                activities.markPickInstructionComplete(instruction.getPickId());
-                                finalStatus = "COMPLETED";
-                                workflowComplete = true;
-                                break;
-                            }
+        //                     // SUCCESS — process the transaction update
+        //                     boolean txComplete = activities.processTransactionUpdate(
+        //                         instruction.getPickId(),
+        //                         transactionUpdate
+        //                     );
 
-                            // IN_PROGRESS — go back to listening for more updates
-                            System.out.println("Transaction IN_PROGRESS for Pick ID: " + instruction.getPickId()
-                                    + ", waiting for more updates...");
-                            break;
-                    }
+        //                     if (txComplete || "COMPLETED".equals(transactionUpdate.getStatus())) {
+        //                         System.out.println("Transaction COMPLETED for Pick ID: " + instruction.getPickId());
+        //                         activities.markPickInstructionComplete(instruction.getPickId());
+        //                         finalStatus = "COMPLETED";
+        //                         workflowComplete = true;
+        //                         break;
+        //                     }
 
-                    if (workflowComplete) {
-                        break;
-                    }
-                }
-            }
-        } finally {
-            // Cleanup and validation — always runs regardless of how the workflow exits
-            System.out.println("Running onWorkflowComplete for Pick ID: " + instruction.getPickId()
-                    + " — finalStatus: " + finalStatus);
-            activities.onWorkflowComplete(instruction.getPickId(), finalStatus, finalFailureReason);
-            System.out.println("Workflow ended for Pick ID: " + instruction.getPickId());
-        }
+        //                     // IN_PROGRESS — go back to listening for more updates
+        //                     System.out.println("Transaction IN_PROGRESS for Pick ID: " + instruction.getPickId()
+        //                             + ", waiting for more updates...");
+        //                     break;
+        //             }
+
+        //             if (workflowComplete) {
+        //                 break;
+        //             }
+        //         }
+        //     }
+        // } finally {
+        //     // Cleanup and validation — always runs regardless of how the workflow exits
+        //     System.out.println("Running onWorkflowComplete for Pick ID: " + instruction.getPickId()
+        //             + " — finalStatus: " + finalStatus);
+        //     activities.onWorkflowComplete(instruction.getPickId(), finalStatus, finalFailureReason);
+        //     System.out.println("Workflow ended for Pick ID: " + instruction.getPickId());
+        // }
     }
 
     @Override
